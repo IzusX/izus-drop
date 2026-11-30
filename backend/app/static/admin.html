@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Админ-панель — IzusDrop</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen antialiased">
+  <!-- Login View -->
+  <div id="login-view" class="hidden min-h-screen flex items-center justify-center p-4">
+    <div class="max-w-sm w-full bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
+      <div class="flex items-center justify-between mb-5">
+        <h1 class="text-lg font-bold text-white">IzusDrop Admin</h1>
+        <a href="/" class="text-xs text-slate-400 hover:text-emerald-400">На сайт</a>
+      </div>
+      <form id="login-form" class="space-y-4">
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Логин</label>
+          <input id="login-user" type="text" required class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Пароль</label>
+          <input id="login-pass" type="password" required class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500" />
+        </div>
+        <p id="login-error" class="hidden text-xs text-red-400"></p>
+        <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm font-medium text-white transition-colors">
+          Войти
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Dashboard View -->
+  <div id="dashboard-view" class="hidden max-w-5xl mx-auto px-4 py-8">
+    <div class="flex flex-wrap items-center justify-between gap-4 mb-8">
+      <div>
+        <h1 class="text-2xl font-bold text-white">IzusDrop · Аудит облака</h1>
+        <p id="config-subtitle" class="text-xs text-slate-400 mt-1"></p>
+      </div>
+      <div class="flex items-center gap-2">
+        <a href="/" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-slate-300">На главную</a>
+        <button id="logout-btn" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-red-400">Выйти</button>
+      </div>
+    </div>
+
+    <!-- Audit Cards -->
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs text-slate-400">Записей в PostgreSQL</div>
+        <div id="card-db-count" class="text-xl font-bold text-white mt-1">—</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs text-slate-400">Реально объектов в S3</div>
+        <div id="card-s3-count" class="text-xl font-bold text-white mt-1">—</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs text-slate-400">Занято в бакете S3</div>
+        <div id="card-s3-bytes" class="text-xl font-bold text-white mt-1">—</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs text-slate-400">Потерянные объекты (Orphans)</div>
+        <div id="card-orphans" class="text-xl font-bold text-emerald-400 mt-1">—</div>
+      </div>
+    </div>
+
+    <!-- Actions -->
+    <div class="flex flex-wrap items-center gap-3 mb-5">
+      <button id="refresh-btn" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white transition-colors">
+        Обновить аудит
+      </button>
+      <button id="cleanup-btn" class="px-4 py-2 rounded-lg bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/30 text-xs font-medium text-amber-300 transition-colors">
+        Очистить просроченные и Orphans в S3
+      </button>
+      <span id="action-msg" class="text-xs text-emerald-400"></span>
+    </div>
+
+    <!-- Files Table -->
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse">
+          <thead>
+            <tr class="border-b border-slate-800 text-xs text-slate-400 bg-slate-950/50">
+              <th class="py-3 px-4 font-medium">ID</th>
+              <th class="py-3 px-4 font-medium">Файл</th>
+              <th class="py-3 px-4 font-medium">Размер</th>
+              <th class="py-3 px-4 font-medium">Статус</th>
+              <th class="py-3 px-4 font-medium">Скачивания</th>
+              <th class="py-3 px-4 font-medium">Истекает</th>
+              <th class="py-3 px-4 font-medium text-right">Действие</th>
+            </tr>
+          </thead>
+          <tbody id="files-tbody" class="divide-y divide-slate-800/70 text-xs"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const loginView = document.getElementById('login-view');
+    const dashboardView = document.getElementById('dashboard-view');
+    const loginForm = document.getElementById('login-form');
+    const loginError = document.getElementById('login-error');
+    const tbody = document.getElementById('files-tbody');
+    const actionMsg = document.getElementById('action-msg');
+
+    function formatBytes(bytes) {
+      if (!bytes) return '0 Б';
+      const units = ['Б', 'КБ', 'МБ', 'ГБ'];
+      const i = Math.floor(Math.log(bytes) / Math.log(1024));
+      return (bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 2) + ' ' + units[i];
+    }
+
+    function statusBadge(status) {
+      const span = document.createElement('span');
+      span.textContent = status;
+      const styles = {
+        ready: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
+        consumed: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
+        pending: 'bg-sky-500/15 text-sky-400 border-sky-500/30',
+        deleted: 'bg-slate-800 text-slate-500 border-slate-700',
+      };
+      span.className = `px-2 py-0.5 rounded-full border text-[11px] font-medium ${styles[status] || styles.deleted}`;
+      return span;
+    }
+
+    async function loadOverview() {
+      const res = await fetch('/api/admin/overview');
+      if (res.status === 401) {
+        dashboardView.classList.add('hidden');
+        loginView.classList.remove('hidden');
+        return;
+      }
+      const data = await res.json();
+      loginView.classList.add('hidden');
+      dashboardView.classList.remove('hidden');
+
+      document.getElementById('config-subtitle').textContent =
+        `Бакет: ${data.config.bucket} · S3 Lifecycle: ${data.config.lifecycle_days} дн. · Гостевой лимит: ${data.config.max_guest_file_mb} МБ`;
+
+      const activeCount = data.files.filter(f => f.status === 'ready').length;
+      document.getElementById('card-db-count').textContent = `${activeCount} акт. / ${data.files.length}`;
+      document.getElementById('card-s3-count').textContent = data.s3_audit.ok ? data.s3_audit.object_count : 'Ошибка S3';
+      document.getElementById('card-s3-bytes').textContent = formatBytes(data.s3_audit.total_bytes);
+
+      const orphansEl = document.getElementById('card-orphans');
+      orphansEl.textContent = data.s3_audit.orphaned_count;
+      orphansEl.className = `text-xl font-bold mt-1 ${data.s3_audit.orphaned_count > 0 ? 'text-amber-400' : 'text-emerald-400'}`;
+
+      tbody.innerHTML = '';
+      if (data.files.length === 0) {
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 7;
+        td.className = 'py-8 text-center text-slate-500';
+        td.textContent = 'Файлов пока нет';
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+        return;
+      }
+
+      for (const f of data.files) {
+        const tr = document.createElement('tr');
+        tr.className = 'hover:bg-slate-800/30';
+
+        const tdId = document.createElement('td');
+        tdId.className = 'py-3 px-4 font-mono';
+        const link = document.createElement('a');
+        link.href = `/d/${f.id}`;
+        link.target = '_blank';
+        link.className = 'text-emerald-400 hover:underline';
+        link.textContent = f.id;
+        tdId.appendChild(link);
+
+        const tdName = document.createElement('td');
+        tdName.className = 'py-3 px-4 text-slate-200 max-w-xs truncate';
+        tdName.textContent = (f.is_protected ? '🔒 ' : '') + f.filename;
+
+        const tdSize = document.createElement('td');
+        tdSize.className = 'py-3 px-4 text-slate-400';
+        tdSize.textContent = formatBytes(f.file_size);
+
+        const tdStatus = document.createElement('td');
+        tdStatus.className = 'py-3 px-4';
+        tdStatus.appendChild(statusBadge(f.status));
+
+        const tdDl = document.createElement('td');
+        tdDl.className = 'py-3 px-4 text-slate-300';
+        tdDl.textContent = `${f.download_count} / ${f.max_downloads === 0 ? '∞' : f.max_downloads}`;
+
+        const tdExp = document.createElement('td');
+        tdExp.className = 'py-3 px-4 text-slate-400';
+        tdExp.textContent = new Date(f.expires_at).toLocaleString('ru-RU');
+
+        const tdAct = document.createElement('td');
+        tdAct.className = 'py-3 px-4 text-right';
+        if (f.status !== 'deleted') {
+          const btn = document.createElement('button');
+          btn.className = 'px-2.5 py-1 rounded bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 transition-colors';
+          btn.textContent = 'Удалить';
+          btn.addEventListener('click', async () => {
+            await fetch(`/api/admin/files/${f.id}`, { method: 'DELETE' });
+            loadOverview();
+          });
+          tdAct.appendChild(btn);
+        }
+
+        tr.append(tdId, tdName, tdSize, tdStatus, tdDl, tdExp, tdAct);
+        tbody.appendChild(tr);
+      }
+    }
+
+    loginForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      loginError.classList.add('hidden');
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: document.getElementById('login-user').value,
+          password: document.getElementById('login-pass').value,
+        }),
+      });
+      if (!res.ok) {
+        loginError.textContent = 'Неверный логин или пароль';
+        loginError.classList.remove('hidden');
+        return;
+      }
+      loadOverview();
+    });
+
+    document.getElementById('logout-btn').addEventListener('click', async () => {
+      await fetch('/api/admin/logout', { method: 'POST' });
+      loadOverview();
+    });
+
+    document.getElementById('refresh-btn').addEventListener('click', () => {
+      actionMsg.textContent = '';
+      loadOverview();
+    });
+
+    document.getElementById('cleanup-btn').addEventListener('click', async () => {
+      const res = await fetch('/api/admin/cleanup', { method: 'POST' });
+      const data = await res.json();
+      actionMsg.textContent = `Очищено записей: ${data.cleaned_records}, удалено Orphans в S3: ${data.orphans_deleted}`;
+      loadOverview();
+    });
+
+    loadOverview();
+  </script>
+</body>
+</html>

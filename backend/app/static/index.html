@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IzusDrop — Облачный обмен файлами</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col justify-between antialiased">
+  <div class="max-w-2xl w-full mx-auto px-4 py-10">
+    <!-- Header -->
+    <div class="flex items-center justify-between mb-8">
+      <div>
+        <div class="flex items-center gap-3">
+          <h1 class="text-2xl font-bold tracking-tight text-white">IzusDrop</h1>
+          <span class="text-xs font-medium px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+            S3 Direct · Zero-Load
+          </span>
+        </div>
+        <p class="text-slate-400 text-sm mt-1">Прямая загрузка в Cloud.ru Object Storage с автоудалением</p>
+      </div>
+      <a href="/admin" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-300 transition-colors">
+        Админ-панель
+      </a>
+    </div>
+
+    <!-- Live Stats -->
+    <div class="grid grid-cols-3 gap-3 mb-6">
+      <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3.5">
+        <div class="text-xs text-slate-400">Активных файлов</div>
+        <div id="stat-files" class="text-lg font-semibold text-white mt-0.5">—</div>
+      </div>
+      <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3.5">
+        <div class="text-xs text-slate-400">Всего скачиваний</div>
+        <div id="stat-downloads" class="text-lg font-semibold text-white mt-0.5">—</div>
+      </div>
+      <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3.5">
+        <div class="text-xs text-slate-400">Занято в S3</div>
+        <div id="stat-bytes" class="text-lg font-semibold text-white mt-0.5">—</div>
+      </div>
+    </div>
+
+    <!-- Main Card -->
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
+      <div id="upload-view">
+        <div id="drop-zone" class="border-2 border-dashed border-slate-700 hover:border-emerald-500/70 transition-colors rounded-xl p-8 text-center cursor-pointer bg-slate-950/50">
+          <input type="file" id="file-input" class="hidden" />
+          <svg class="w-10 h-10 mx-auto text-slate-500 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
+          </svg>
+          <p id="file-label" class="text-sm text-slate-300 font-medium">Перетащите файл сюда или нажмите для выбора</p>
+          <p id="file-sublabel" class="text-xs text-slate-500 mt-1">Гостевой лимит: до 50 МБ</p>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-5">
+          <div>
+            <label class="block text-xs font-medium text-slate-400 mb-1.5">Время жизни ссылки</label>
+            <select id="ttl-select" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-emerald-500">
+              <option value="1">1 час</option>
+              <option value="24" selected>24 часа</option>
+              <option value="72">3 дня</option>
+              <option value="168">7 дней</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-400 mb-1.5">Лимит скачиваний</label>
+            <select id="limit-select" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-emerald-500">
+              <option value="1" selected>1 раз (сжечь)</option>
+              <option value="5">5 скачиваний</option>
+              <option value="0">Без лимита</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-400 mb-1.5">Пароль (опционально)</label>
+            <input id="password-input" type="password" placeholder="Без пароля" autocomplete="new-password" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-200 placeholder-slate-600 focus:outline-none focus:border-emerald-500" />
+          </div>
+        </div>
+
+        <!-- Progress Bar -->
+        <div id="progress-box" class="hidden mt-5">
+          <div class="flex justify-between text-xs text-slate-400 mb-1.5">
+            <span id="progress-status">Получение Presigned URL...</span>
+            <span id="progress-percent">0%</span>
+          </div>
+          <div class="w-full bg-slate-800 rounded-full h-2 overflow-hidden">
+            <div id="progress-bar" class="bg-emerald-500 h-2 transition-all duration-150" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <div id="error-box" class="hidden mt-4 p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 text-xs"></div>
+
+        <button id="upload-btn" disabled class="mt-6 w-full py-2.5 px-4 rounded-xl font-medium text-sm bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed text-white transition-colors">
+          Загрузить в облако
+        </button>
+      </div>
+
+      <!-- Result View -->
+      <div id="result-view" class="hidden">
+        <div class="flex items-center gap-2 text-emerald-400 mb-3">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
+          </svg>
+          <span class="font-semibold text-sm">Файл загружен напрямую в S3</span>
+        </div>
+
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2">
+          <input id="share-url-input" type="text" readonly class="bg-transparent text-sm text-slate-200 w-full focus:outline-none" />
+          <button id="copy-btn" class="shrink-0 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white transition-colors">
+            Копировать
+          </button>
+        </div>
+
+        <p id="result-meta" class="text-xs text-slate-400 mt-3"></p>
+
+        <div class="flex flex-wrap gap-2 mt-5">
+          <a id="open-link" href="#" target="_blank" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 transition-colors">
+            Открыть страницу скачивания
+          </a>
+          <button id="delete-now-btn" class="px-4 py-2 rounded-lg bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-xs font-medium text-red-400 transition-colors">
+            Удалить файл сейчас
+          </button>
+          <button id="reset-btn" class="ml-auto px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-300 transition-colors">
+            Загрузить ещё
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <footer class="text-center text-xs text-slate-600 pb-6 px-4">
+    FastAPI (Gunicorn x3 · cgroups v2) · PostgreSQL (Persistent Volume) · Cloud.ru S3 (Presigned PUT/GET & Lifecycle) · Caddy HTTPS
+  </footer>
+
+  <script>
+    const dropZone = document.getElementById('drop-zone');
+    const fileInput = document.getElementById('file-input');
+    const fileLabel = document.getElementById('file-label');
+    const fileSublabel = document.getElementById('file-sublabel');
+    const passwordInput = document.getElementById('password-input');
+    const uploadBtn = document.getElementById('upload-btn');
+    const progressBox = document.getElementById('progress-box');
+    const progressBar = document.getElementById('progress-bar');
+    const progressPercent = document.getElementById('progress-percent');
+    const progressStatus = document.getElementById('progress-status');
+    const errorBox = document.getElementById('error-box');
+    const uploadView = document.getElementById('upload-view');
+    const resultView = document.getElementById('result-view');
+    const shareUrlInput = document.getElementById('share-url-input');
+    const copyBtn = document.getElementById('copy-btn');
+    const openLink = document.getElementById('open-link');
+    const deleteNowBtn = document.getElementById('delete-now-btn');
+    const resetBtn = document.getElementById('reset-btn');
+    const resultMeta = document.getElementById('result-meta');
+
+    let selectedFile = null;
+    let currentFileId = null;
+    let maxGuestMb = 50;
+
+    function formatBytes(bytes) {
+      if (!bytes) return '0 Б';
+      const units = ['Б', 'КБ', 'МБ', 'ГБ'];
+      const i = Math.floor(Math.log(bytes) / Math.log(1024));
+      return (bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 2) + ' ' + units[i];
+    }
+
+    async function loadStats() {
+      try {
+        const res = await fetch('/api/stats');
+        const data = await res.json();
+        document.getElementById('stat-files').textContent = data.active_files;
+        document.getElementById('stat-downloads').textContent = data.total_downloads;
+        document.getElementById('stat-bytes').textContent = formatBytes(data.active_bytes);
+        if (data.max_guest_file_mb) {
+          maxGuestMb = data.max_guest_file_mb;
+          if (!selectedFile) fileSublabel.textContent = `Гостевой лимит: до ${maxGuestMb} МБ`;
+        }
+      } catch (e) {}
+    }
+    loadStats();
+
+    function selectFile(file) {
+      if (!file) return;
+      errorBox.classList.add('hidden');
+      if (file.size > maxGuestMb * 1024 * 1024) {
+        showError(`Файл слишком большой (${formatBytes(file.size)}). Лимит для гостя: ${maxGuestMb} МБ.`);
+        selectedFile = null;
+        uploadBtn.disabled = true;
+        return;
+      }
+      selectedFile = file;
+      fileLabel.textContent = file.name;
+      fileSublabel.textContent = formatBytes(file.size);
+      uploadBtn.disabled = false;
+    }
+
+    dropZone.addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', (e) => selectFile(e.target.files[0]));
+    dropZone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropZone.classList.add('border-emerald-500');
+    });
+    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('border-emerald-500'));
+    dropZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropZone.classList.remove('border-emerald-500');
+      selectFile(e.dataTransfer.files[0]);
+    });
+
+    function showError(msg) {
+      errorBox.textContent = msg;
+      errorBox.classList.remove('hidden');
+      uploadBtn.disabled = false;
+    }
+
+    uploadBtn.addEventListener('click', async () => {
+      if (!selectedFile) return;
+      uploadBtn.disabled = true;
+      errorBox.classList.add('hidden');
+      progressBox.classList.remove('hidden');
+      progressBar.style.width = '0%';
+      progressPercent.textContent = '0%';
+      progressStatus.textContent = 'Инициализация в PostgreSQL и получение S3 Presigned PUT...';
+
+      const contentType = selectedFile.type || 'application/octet-stream';
+      const ttlHours = parseInt(document.getElementById('ttl-select').value, 10);
+      const maxDownloads = parseInt(document.getElementById('limit-select').value, 10);
+      const password = passwordInput.value || null;
+
+      try {
+        const initRes = await fetch('/api/files/init', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            filename: selectedFile.name,
+            file_size: selectedFile.size,
+            content_type: contentType,
+            ttl_hours: ttlHours,
+            max_downloads: maxDownloads,
+            password: password,
+          }),
+        });
+        if (!initRes.ok) {
+          const err = await initRes.json();
+          throw new Error(err.detail || 'Ошибка инициализации загрузки');
+        }
+        const initData = await initRes.json();
+        currentFileId = initData.file_id;
+
+        progressStatus.textContent = 'Прямая передача в бакет S3...';
+
+        await new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('PUT', initData.upload_url, true);
+          xhr.setRequestHeader('Content-Type', initData.content_type);
+          xhr.upload.onprogress = (e) => {
+            if (e.lengthComputable) {
+              const pct = Math.round((e.loaded / e.total) * 100);
+              progressBar.style.width = pct + '%';
+              progressPercent.textContent = pct + '%';
+            }
+          };
+          xhr.onload = () => {
+            if (xhr.status >= 200 && xhr.status < 300) resolve();
+            else reject(new Error(`S3 вернул статус ${xhr.status}`));
+          };
+          xhr.onerror = () => reject(new Error('Сетевая ошибка при прямой загрузке в S3 (проверьте CORS)'));
+          xhr.send(selectedFile);
+        });
+
+        progressStatus.textContent = 'Подтверждение целостности в S3...';
+        const confirmRes = await fetch(`/api/files/${currentFileId}/confirm`, { method: 'POST' });
+        if (!confirmRes.ok) throw new Error('Не удалось подтвердить файл в S3');
+        const confirmData = await confirmRes.json();
+
+        shareUrlInput.value = confirmData.share_url;
+        openLink.href = confirmData.share_url;
+        const expDate = new Date(confirmData.expires_at).toLocaleString('ru-RU');
+        resultMeta.textContent = `Файл активен до: ${expDate}` + (password ? ' · Защищён паролем' : '');
+
+        uploadView.classList.add('hidden');
+        resultView.classList.remove('hidden');
+        loadStats();
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+
+    copyBtn.addEventListener('click', async () => {
+      await navigator.clipboard.writeText(shareUrlInput.value);
+      copyBtn.textContent = 'Скопировано!';
+      setTimeout(() => (copyBtn.textContent = 'Копировать'), 2000);
+    });
+
+    deleteNowBtn.addEventListener('click', async () => {
+      if (!currentFileId) return;
+      await fetch(`/api/files/${currentFileId}`, { method: 'DELETE' });
+      resetForm();
+      loadStats();
+    });
+
+    function resetForm() {
+      selectedFile = null;
+      currentFileId = null;
+      fileInput.value = '';
+      passwordInput.value = '';
+      fileLabel.textContent = 'Перетащите файл сюда или нажмите для выбора';
+      fileSublabel.textContent = `Гостевой лимит: до ${maxGuestMb} МБ`;
+      uploadBtn.disabled = true;
+      progressBox.classList.add('hidden');
+      resultView.classList.add('hidden');
+      uploadView.classList.remove('hidden');
+    }
+
+    resetBtn.addEventListener('click', resetForm);
+  </script>
+</body>
+</html>

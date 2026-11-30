@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Скачать файл — IzusDrop</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex items-center justify-center p-4 antialiased">
+  <div class="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
+    <div class="flex items-center justify-between mb-6">
+      <a href="/" class="text-lg font-bold text-white hover:text-emerald-400 transition-colors">IzusDrop</a>
+      <span class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-400">S3 Presigned GET</span>
+    </div>
+
+    <div id="loading" class="text-center py-8 text-sm text-slate-400">Загрузка метаданных из PostgreSQL...</div>
+
+    <div id="error-state" class="hidden text-center py-6">
+      <div class="w-12 h-12 mx-auto mb-3 rounded-full bg-red-500/10 text-red-400 flex items-center justify-center">
+        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+        </svg>
+      </div>
+      <h2 class="text-base font-semibold text-white">Файл недоступен</h2>
+      <p id="error-msg" class="text-xs text-slate-400 mt-1"></p>
+      <a href="/" class="inline-block mt-5 px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200">
+        Загрузить новый файл
+      </a>
+    </div>
+
+    <div id="ready-state" class="hidden">
+      <div class="bg-slate-950 border border-slate-800 rounded-xl p-4 mb-4">
+        <div id="file-name" class="text-sm font-semibold text-white break-all"></div>
+        <div class="flex items-center gap-3 text-xs text-slate-400 mt-2">
+          <span id="file-size"></span>
+          <span>·</span>
+          <span id="file-expires"></span>
+        </div>
+      </div>
+
+      <div id="limit-badge" class="mb-4 p-3 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs"></div>
+
+      <div id="password-box" class="hidden mb-4">
+        <label class="block text-xs font-medium text-slate-400 mb-1.5">Файл защищён паролем</label>
+        <input id="dl-password" type="password" placeholder="Введите пароль..." class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-emerald-500" />
+        <p id="pw-error" class="hidden text-xs text-red-400 mt-1.5"></p>
+      </div>
+
+      <button id="download-btn" class="w-full py-2.5 px-4 rounded-xl font-medium text-sm bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white transition-colors">
+        Скачать напрямую из S3
+      </button>
+
+      <div id="burned-note" class="hidden mt-4 p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs text-center">
+        Скачивание запущено. Лимит исчерпан — ссылка деактивирована, объект будет стёрт из S3.
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const fileId = window.location.pathname.split('/').pop();
+    const loadingEl = document.getElementById('loading');
+    const errorEl = document.getElementById('error-state');
+    const errorMsgEl = document.getElementById('error-msg');
+    const readyEl = document.getElementById('ready-state');
+    const downloadBtn = document.getElementById('download-btn');
+    const burnedNote = document.getElementById('burned-note');
+    const passwordBox = document.getElementById('password-box');
+    const dlPassword = document.getElementById('dl-password');
+    const pwError = document.getElementById('pw-error');
+
+    function formatBytes(bytes) {
+      if (!bytes) return '0 Б';
+      const units = ['Б', 'КБ', 'МБ', 'ГБ'];
+      const i = Math.floor(Math.log(bytes) / Math.log(1024));
+      return (bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 2) + ' ' + units[i];
+    }
+
+    async function fetchMetadata() {
+      try {
+        const res = await fetch(`/api/files/${fileId}`);
+        if (!res.ok) {
+          const err = await res.json();
+          throw new Error(err.detail || 'Файл удалён или срок хранения истёк');
+        }
+        const data = await res.json();
+        document.getElementById('file-name').textContent = data.filename;
+        document.getElementById('file-size').textContent = formatBytes(data.file_size);
+        document.getElementById('file-expires').textContent = 'До ' + new Date(data.expires_at).toLocaleString('ru-RU');
+
+        if (data.is_protected) {
+          passwordBox.classList.remove('hidden');
+        }
+
+        const limitBadge = document.getElementById('limit-badge');
+        if (data.remaining_downloads === null) {
+          limitBadge.textContent = 'Безлимитное скачивание до истечения срока жизни.';
+        } else if (data.remaining_downloads === 1) {
+          limitBadge.textContent = 'Внимание: осталась 1 попытка. После скачивания ссылка сгорит.';
+        } else {
+          limitBadge.textContent = `Осталось скачиваний: ${data.remaining_downloads}`;
+        }
+
+        loadingEl.classList.add('hidden');
+        readyEl.classList.remove('hidden');
+      } catch (err) {
+        loadingEl.classList.add('hidden');
+        errorMsgEl.textContent = err.message;
+        errorEl.classList.remove('hidden');
+      }
+    }
+
+    downloadBtn.addEventListener('click', async () => {
+      downloadBtn.disabled = true;
+      pwError.classList.add('hidden');
+      try {
+        const res = await fetch(`/api/files/${fileId}/download`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: dlPassword.value || null }),
+        });
+        if (res.status === 401) {
+          const err = await res.json();
+          pwError.textContent = err.detail || 'Неверный пароль';
+          pwError.classList.remove('hidden');
+          downloadBtn.disabled = false;
+          return;
+        }
+        if (!res.ok) {
+          const err = await res.json();
+          throw new Error(err.detail || 'Ошибка скачивания');
+        }
+        const data = await res.json();
+        window.location.href = data.download_url;
+
+        if (data.burned) {
+          burnedNote.classList.remove('hidden');
+        } else {
+          downloadBtn.disabled = false;
+          setTimeout(fetchMetadata, 500);
+        }
+      } catch (err) {
+        readyEl.classList.add('hidden');
+        errorMsgEl.textContent = err.message;
+        errorEl.classList.remove('hidden');
+      }
+    });
+
+    fetchMetadata();
+  </script>
+</body>
+</html>
