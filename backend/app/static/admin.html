@@ -30,10 +30,10 @@
     </div>
   </div>
 
-  <div id="dashboard-view" class="hidden max-w-5xl mx-auto px-4 py-8">
+  <div id="dashboard-view" class="hidden max-w-6xl mx-auto px-4 py-8">
     <div class="flex flex-wrap items-center justify-between gap-4 mb-8">
       <div>
-        <h1 class="text-2xl font-bold text-white">IzusDrop · Аудит хранилища</h1>
+        <h1 class="text-2xl font-bold text-white">IzusDrop · Панель администратора</h1>
         <p id="config-subtitle" class="text-xs text-slate-400 mt-1"></p>
       </div>
       <div class="flex items-center gap-2">
@@ -42,9 +42,13 @@
       </div>
     </div>
 
-    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
+    <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-6">
       <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
-        <div class="text-xs text-slate-400">Записей в PostgreSQL</div>
+        <div class="text-xs text-slate-400">Пользователей</div>
+        <div id="card-users" class="text-xl font-bold text-white mt-1">—</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs text-slate-400">Ссылок в БД</div>
         <div id="card-db-count" class="text-xl font-bold text-white mt-1">—</div>
       </div>
       <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
@@ -52,11 +56,11 @@
         <div id="card-s3-count" class="text-xl font-bold text-white mt-1">—</div>
       </div>
       <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
-        <div class="text-xs text-slate-400">Занято на диске / S3</div>
+        <div class="text-xs text-slate-400">Занято на диске</div>
         <div id="card-s3-bytes" class="text-xl font-bold text-white mt-1">—</div>
       </div>
       <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
-        <div class="text-xs text-slate-400">Потерянные файлы (Orphans)</div>
+        <div class="text-xs text-slate-400">Потерянные (Orphans)</div>
         <div id="card-orphans" class="text-xl font-bold text-emerald-400 mt-1">—</div>
       </div>
     </div>
@@ -77,6 +81,7 @@
           <thead>
             <tr class="border-b border-slate-800 text-xs text-slate-400 bg-slate-950/50">
               <th class="py-3 px-4 font-medium">ID</th>
+              <th class="py-3 px-4 font-medium">Владелец</th>
               <th class="py-3 px-4 font-medium">Объект</th>
               <th class="py-3 px-4 font-medium">Размер</th>
               <th class="py-3 px-4 font-medium">Статус</th>
@@ -131,9 +136,10 @@
       dashboardView.classList.remove('hidden');
 
       document.getElementById('config-subtitle').textContent =
-        `Бэкенд: ${data.config.storage_backend.toUpperCase()} (${data.config.bucket}) · Лимит: ${data.config.max_guest_file_mb} МБ · Chaos: ${data.config.chaos_enabled ? 'ON' : 'OFF'}`;
+        `Бэкенд: ${data.config.storage_backend.toUpperCase()} (${data.config.bucket}) · Гость: ${data.config.max_guest_file_mb} МБ · Юзер: ${data.config.max_user_file_mb} МБ · Открытий всего: ${data.global_stats.total_downloads}`;
 
       const activeCount = data.files.filter(f => f.status === 'ready').length;
+      document.getElementById('card-users').textContent = data.global_stats.users_count;
       document.getElementById('card-db-count').textContent = `${activeCount} акт. / ${data.files.length}`;
       document.getElementById('card-s3-count').textContent = data.s3_audit.ok ? data.s3_audit.object_count : 'Ошибка';
       document.getElementById('card-s3-bytes').textContent = formatBytes(data.s3_audit.total_bytes);
@@ -146,7 +152,7 @@
       if (data.files.length === 0) {
         const tr = document.createElement('tr');
         const td = document.createElement('td');
-        td.colSpan = 7;
+        td.colSpan = 8;
         td.className = 'py-8 text-center text-slate-500';
         td.textContent = 'Записей пока нет';
         tr.appendChild(td);
@@ -166,6 +172,10 @@
         link.className = 'text-emerald-400 hover:underline';
         link.textContent = f.id;
         tdId.appendChild(link);
+
+        const tdOwner = document.createElement('td');
+        tdOwner.className = 'py-3 px-4 text-slate-400 font-mono';
+        tdOwner.textContent = f.owner.startsWith('g_') ? `Гость (${f.owner.slice(0, 6)})` : f.owner;
 
         const tdName = document.createElement('td');
         tdName.className = 'py-3 px-4 text-slate-200 max-w-xs truncate';
@@ -201,7 +211,7 @@
           tdAct.appendChild(btn);
         }
 
-        tr.append(tdId, tdName, tdSize, tdStatus, tdDl, tdExp, tdAct);
+        tr.append(tdId, tdOwner, tdName, tdSize, tdStatus, tdDl, tdExp, tdAct);
         tbody.appendChild(tr);
       }
     }

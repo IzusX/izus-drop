@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from app.chaos import chaos_router, health_router
 from app.config import settings
 from app.database import SessionLocal, get_db
-from app.models import FileRecord
+from app.models import FileRecord, User
 from app.storage import (
     audit_storage,
     delete_stored_object,
@@ -36,6 +36,8 @@ logger = logging.getLogger("izus-drop")
 
 STATIC_DIR = Path(__file__).parent / "static"
 ADMIN_COOKIE_NAME = "izus_admin_session"
+USER_COOKIE_NAME = "izus_user_session"
+GUEST_COOKIE_NAME = "izus_guest_id"
 
 
 def hash_password(password: str) -> str:
@@ -53,37 +55,86 @@ def verify_password(password: str, stored_hash: str) -> bool:
         return False
 
 
-def create_admin_token(username: str, ttl_seconds: int = 86400) -> str:
+def sign_token(prefix: str, subject: str, ttl_seconds: int) -> str:
     exp = int(time.time()) + ttl_seconds
-    payload = f"{username}:{exp}"
+    payload = f"{prefix}:{subject}:{exp}"
     sig = hmac.new(settings.SECRET_KEY.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
     return f"{payload}:{sig}"
 
 
-def verify_admin_token(token: str | None) -> str | None:
+def verify_token(token: str | None, expected_prefix: str) -> str | None:
     if not token:
         return None
     parts = token.split(":")
-    if len(parts) != 3:
+    if len(parts) != 4:
         return None
-    username, exp_str, sig = parts
+    prefix, subject, exp_str, sig = parts
+    if prefix != expected_prefix:
+        return None
     try:
         if int(exp_str) < int(time.time()):
             return None
     except ValueError:
         return None
-    payload = f"{username}:{exp_str}"
+    payload = f"{prefix}:{subject}:{exp_str}"
     expected_sig = hmac.new(settings.SECRET_KEY.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
     if hmac.compare_digest(sig, expected_sig):
-        return username
+        return subject
     return None
 
 
 def require_admin(izus_admin_session: str | None = Cookie(default=None)):
-    user = verify_admin_token(izus_admin_session)
-    if not user:
+    admin = verify_token(izus_admin_session, "admin")
+    if not admin:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Требуется авторизация администратора")
-    return user
+    return admin
+
+
+def resolve_actor(
+    response: Response,
+    db: Session,
+    user_cookie: str | None,
+    guest_cookie: str | None,
+    create_guest: bool = True,
+) -> tuple[str | None, User | None]:
+    user_id = verify_token(user_cookie, "user")
+    if user_id:
+        user = db.query(User).filter(User.id == user_id).first()
+        if user:
+            return user.id, user
+
+    guest_id = verify_token(guest_cookie, "guest")
+    if guest_id:
+        return guest_id, None
+
+    if not create_guest:
+        return None, None
+
+    new_guest = f"g_{secrets.token_hex(8)}"
+    signed = sign_token("guest", new_guest, ttl_seconds=365 * 86400)
+    response.set_cookie(
+        key=GUEST_COOKIE_NAME,
+        value=signed,
+        httponly=True,
+        secure=True,
+        samesite="lax",
+        max_age=365 * 86400,
+    )
+    return new_guest, None
+
+
+def get_active_usage_bytes(db: Session, owner_id: str) -> int:
+    now = datetime.now(timezone.utc)
+    total = (
+        db.query(func.sum(FileRecord.file_size))
+        .filter(
+            FileRecord.owner_id == owner_id,
+            FileRecord.status.in_(["ready", "pending"]),
+            FileRecord.expires_at > now,
+        )
+        .scalar()
+    )
+    return int(total or 0)
 
 
 def run_cleanup_cycle(db: Session, include_grace: bool = True) -> int:
@@ -154,6 +205,11 @@ if settings.ENABLE_CHAOS:
     app.include_router(chaos_router)
 
 
+class AuthRequest(BaseModel):
+    username: str = Field(..., min_length=3, max_length=32)
+    password: str = Field(..., min_length=6, max_length=128)
+
+
 class InitUploadRequest(BaseModel):
     filename: str = Field(..., min_length=1, max_length=255)
     file_size: int = Field(..., gt=0)
@@ -196,29 +252,191 @@ def serve_admin_page():
     return FileResponse(STATIC_DIR / "admin.html")
 
 
-@app.get("/api/stats")
-def get_stats(db: Session = Depends(get_db)):
-    active_count = db.query(func.count(FileRecord.id)).filter(FileRecord.status == "ready").scalar() or 0
-    total_downloads = db.query(func.sum(FileRecord.download_count)).scalar() or 0
-    active_bytes = (
-        db.query(func.sum(FileRecord.file_size)).filter(FileRecord.status == "ready").scalar() or 0
+# --- User Auth & Personal Workspace ---
+
+@app.post("/api/auth/register")
+def register_user(
+    payload: AuthRequest,
+    response: Response,
+    izus_guest_id: str | None = Cookie(default=None),
+    db: Session = Depends(get_db),
+):
+    uname = payload.username.strip().lower()
+    if not re.match(r"^[a-z0-9_-]{3,32}$", uname):
+        raise HTTPException(status_code=400, detail="Логин: 3-32 символа (латиница, цифры, _, -)")
+    if uname == settings.ADMIN_USERNAME.lower():
+        raise HTTPException(status_code=400, detail="Это имя пользователя зарезервировано")
+
+    if db.query(User).filter(User.username == uname).first():
+        raise HTTPException(status_code=409, detail="Пользователь с таким логином уже существует")
+
+    user = User(
+        username=uname,
+        password_hash=hash_password(payload.password),
+        quota_mb=settings.MAX_USER_QUOTA_MB,
     )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+
+    # Переносим текущие гостевые файлы в новый аккаунт
+    guest_id = verify_token(izus_guest_id, "guest")
+    if guest_id:
+        db.query(FileRecord).filter(FileRecord.owner_id == guest_id).update({"owner_id": user.id})
+        db.commit()
+
+    token = sign_token("user", user.id, ttl_seconds=7 * 86400)
+    response.set_cookie(
+        key=USER_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        secure=True,
+        samesite="lax",
+        max_age=7 * 86400,
+    )
+    return {"status": "ok", "username": user.username}
+
+
+@app.post("/api/auth/login")
+def login_user(
+    payload: AuthRequest,
+    response: Response,
+    izus_guest_id: str | None = Cookie(default=None),
+    db: Session = Depends(get_db),
+):
+    uname = payload.username.strip().lower()
+    user = db.query(User).filter(User.username == uname).first()
+    if not user or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Неверный логин или пароль")
+
+    guest_id = verify_token(izus_guest_id, "guest")
+    if guest_id:
+        db.query(FileRecord).filter(FileRecord.owner_id == guest_id).update({"owner_id": user.id})
+        db.commit()
+
+    token = sign_token("user", user.id, ttl_seconds=7 * 86400)
+    response.set_cookie(
+        key=USER_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        secure=True,
+        samesite="lax",
+        max_age=7 * 86400,
+    )
+    return {"status": "ok", "username": user.username}
+
+
+@app.post("/api/auth/logout")
+def logout_user(response: Response):
+    response.delete_cookie(USER_COOKIE_NAME)
+    return {"status": "ok"}
+
+
+@app.get("/api/me")
+def get_me(
+    response: Response,
+    izus_user_session: str | None = Cookie(default=None),
+    izus_guest_id: str | None = Cookie(default=None),
+    db: Session = Depends(get_db),
+):
+    owner_id, user = resolve_actor(response, db, izus_user_session, izus_guest_id, create_guest=True)
+    now = datetime.now(timezone.utc)
+
+    my_records = (
+        db.query(FileRecord)
+        .filter(FileRecord.owner_id == owner_id, FileRecord.status != "deleted")
+        .order_by(FileRecord.created_at.desc())
+        .limit(50)
+        .all()
+    )
+
+    active_files = 0
+    total_downloads = 0
+    used_bytes = 0
+    files_payload = []
+
+    for r in my_records:
+        is_expired = r.expires_at < now
+        effective_status = "expired" if (r.status == "ready" and is_expired) else r.status
+        if effective_status == "ready":
+            active_files += 1
+            used_bytes += r.file_size
+        elif effective_status == "pending" and not is_expired:
+            used_bytes += r.file_size
+        total_downloads += r.download_count
+
+        files_payload.append(
+            {
+                "id": r.id,
+                "kind": r.kind,
+                "filename": r.original_filename,
+                "file_size": r.file_size,
+                "status": effective_status,
+                "is_protected": bool(r.password_hash),
+                "download_count": r.download_count,
+                "max_downloads": r.max_downloads,
+                "expires_at": r.expires_at.isoformat(),
+                "share_url": f"https://{settings.DOMAIN}/d/{r.id}",
+            }
+        )
+
+    if user:
+        limits = {
+            "max_file_mb": settings.MAX_USER_FILE_MB,
+            "max_ttl_hours": 168,
+            "quota_mb": user.quota_mb,
+        }
+    else:
+        limits = {
+            "max_file_mb": settings.MAX_GUEST_FILE_MB,
+            "max_ttl_hours": 24,
+            "quota_mb": settings.MAX_GUEST_TOTAL_MB,
+        }
+
     return {
-        "active_files": active_count,
-        "total_downloads": int(total_downloads),
-        "active_bytes": int(active_bytes),
-        "max_guest_file_mb": settings.MAX_GUEST_FILE_MB,
+        "authenticated": bool(user),
+        "username": user.username if user else None,
         "storage_backend": settings.STORAGE_BACKEND,
+        "limits": limits,
+        "personal_stats": {
+            "active_files": active_files,
+            "total_downloads": total_downloads,
+            "used_bytes": used_bytes,
+            "quota_bytes": limits["quota_mb"] * 1024 * 1024,
+        },
+        "files": files_payload,
     }
 
 
+# --- Drop API ---
+
 @app.post("/api/notes/init")
-def create_note(payload: CreateNoteRequest, db: Session = Depends(get_db)):
+def create_note(
+    payload: CreateNoteRequest,
+    response: Response,
+    izus_user_session: str | None = Cookie(default=None),
+    izus_guest_id: str | None = Cookie(default=None),
+    db: Session = Depends(get_db),
+):
+    owner_id, user = resolve_actor(response, db, izus_user_session, izus_guest_id, create_guest=True)
+    max_ttl = 168 if user else 24
+    if payload.ttl_hours > max_ttl:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Максимальный срок для {'пользователя' if user else 'гостя'} — {max_ttl} ч.",
+        )
+
+    note_bytes = len(payload.content.encode("utf-8"))
+    quota_mb = user.quota_mb if user else settings.MAX_GUEST_TOTAL_MB
+    used_bytes = get_active_usage_bytes(db, owner_id)
+    if used_bytes + note_bytes > quota_mb * 1024 * 1024:
+        raise HTTPException(status_code=413, detail=f"Превышена квота хранилища ({quota_mb} МБ)")
+
     expires_at = datetime.now(timezone.utc) + timedelta(hours=payload.ttl_hours)
     pw_hash = hash_password(payload.password) if payload.password and payload.password.strip() else None
-    note_bytes = len(payload.content.encode("utf-8"))
 
     record = FileRecord(
+        owner_id=owner_id,
         kind="note",
         original_filename=payload.title.strip() or "Заметка",
         s3_key=f"notes/{uuid.uuid4().hex}",
@@ -242,12 +460,35 @@ def create_note(payload: CreateNoteRequest, db: Session = Depends(get_db)):
 
 
 @app.post("/api/files/init")
-def init_upload(payload: InitUploadRequest, db: Session = Depends(get_db)):
-    max_bytes = settings.MAX_GUEST_FILE_MB * 1024 * 1024
-    if payload.file_size > max_bytes:
+def init_upload(
+    payload: InitUploadRequest,
+    response: Response,
+    izus_user_session: str | None = Cookie(default=None),
+    izus_guest_id: str | None = Cookie(default=None),
+    db: Session = Depends(get_db),
+):
+    owner_id, user = resolve_actor(response, db, izus_user_session, izus_guest_id, create_guest=True)
+    max_file_mb = settings.MAX_USER_FILE_MB if user else settings.MAX_GUEST_FILE_MB
+    quota_mb = user.quota_mb if user else settings.MAX_GUEST_TOTAL_MB
+    max_ttl = 168 if user else 24
+
+    if payload.ttl_hours > max_ttl:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Гостям доступно хранение до 24 часов. Войдите в аккаунт для срока до 7 дней.",
+        )
+
+    if payload.file_size > max_file_mb * 1024 * 1024:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"Превышен лимит загрузки ({settings.MAX_GUEST_FILE_MB} МБ)",
+            detail=f"Превышен лимит размера файла ({max_file_mb} МБ)",
+        )
+
+    used_bytes = get_active_usage_bytes(db, owner_id)
+    if used_bytes + payload.file_size > quota_mb * 1024 * 1024:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"Превышена ваша квота хранилища ({quota_mb} МБ). Удалите ненужные ссылки.",
         )
 
     safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", payload.filename)
@@ -259,6 +500,7 @@ def init_upload(payload: InitUploadRequest, db: Session = Depends(get_db)):
     pw_hash = hash_password(payload.password) if payload.password and payload.password.strip() else None
 
     record = FileRecord(
+        owner_id=owner_id,
         kind="file",
         original_filename=payload.filename,
         s3_key=storage_key,
@@ -293,7 +535,7 @@ async def upload_local_file(file_id: str, request: Request, token: str = Query(.
     if not record or record.status != "pending":
         raise HTTPException(status_code=404, detail="Запись не найдена")
 
-    max_bytes = settings.MAX_GUEST_FILE_MB * 1024 * 1024
+    max_bytes = max(settings.MAX_USER_FILE_MB, settings.MAX_GUEST_FILE_MB) * 1024 * 1024
     target_path = get_local_path(record.s3_key)
     target_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -434,10 +676,22 @@ def download_local_file(
 
 
 @app.delete("/api/files/{file_id}")
-def delete_file(file_id: str, db: Session = Depends(get_db)):
+def delete_file(
+    file_id: str,
+    response: Response,
+    izus_user_session: str | None = Cookie(default=None),
+    izus_guest_id: str | None = Cookie(default=None),
+    izus_admin_session: str | None = Cookie(default=None),
+    db: Session = Depends(get_db),
+):
     record = db.query(FileRecord).filter(FileRecord.id == file_id).first()
     if not record:
         raise HTTPException(status_code=404, detail="Запись не найдена")
+
+    is_admin = bool(verify_token(izus_admin_session, "admin"))
+    owner_id, _ = resolve_actor(response, db, izus_user_session, izus_guest_id, create_guest=False)
+    if not is_admin and (not owner_id or record.owner_id != owner_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Удалить файл может только владелец")
 
     if record.kind == "file":
         delete_stored_object(record.s3_key)
@@ -457,7 +711,7 @@ def admin_login(payload: AdminLoginRequest, response: Response):
     if not (user_ok and pass_ok):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Неверный логин или пароль")
 
-    token = create_admin_token(payload.username)
+    token = sign_token("admin", payload.username, ttl_seconds=86400)
     response.set_cookie(
         key=ADMIN_COOKIE_NAME,
         value=token,
@@ -478,6 +732,8 @@ def admin_logout(response: Response):
 @app.get("/api/admin/overview")
 def admin_overview(admin: str = Depends(require_admin), db: Session = Depends(get_db)):
     records = db.query(FileRecord).order_by(FileRecord.created_at.desc()).limit(100).all()
+    users = db.query(User).all()
+    user_map = {u.id: u.username for u in users}
     storage_audit = audit_storage()
 
     db_active_keys = {
@@ -486,13 +742,20 @@ def admin_overview(admin: str = Depends(require_admin), db: Session = Depends(ge
     stored_keys = {obj["key"] for obj in storage_audit.get("objects", [])}
     orphaned_keys = sorted(stored_keys - db_active_keys)
 
+    total_downloads = db.query(func.sum(FileRecord.download_count)).scalar() or 0
+
     return {
         "admin": admin,
         "config": {
             "storage_backend": settings.STORAGE_BACKEND,
             "bucket": settings.S3_BUCKET_NAME if settings.STORAGE_BACKEND == "s3" else settings.LOCAL_UPLOAD_DIR,
             "max_guest_file_mb": settings.MAX_GUEST_FILE_MB,
+            "max_user_file_mb": settings.MAX_USER_FILE_MB,
             "chaos_enabled": settings.ENABLE_CHAOS,
+        },
+        "global_stats": {
+            "users_count": len(users),
+            "total_downloads": int(total_downloads),
         },
         "s3_audit": {
             "ok": storage_audit["ok"],
@@ -504,6 +767,7 @@ def admin_overview(admin: str = Depends(require_admin), db: Session = Depends(ge
         "files": [
             {
                 "id": r.id,
+                "owner": user_map.get(r.owner_id, r.owner_id or "anon"),
                 "kind": r.kind,
                 "filename": r.original_filename,
                 "s3_key": r.s3_key,

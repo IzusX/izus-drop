@@ -16,7 +16,11 @@ class Settings(BaseSettings):
     ADMIN_USERNAME: str = "admin"
     ADMIN_PASSWORD: str
     SECRET_KEY: str
-    MAX_GUEST_FILE_MB: int = 100
+
+    MAX_GUEST_FILE_MB: int = 20
+    MAX_GUEST_TOTAL_MB: int = 50
+    MAX_USER_FILE_MB: int = 100
+    MAX_USER_QUOTA_MB: int = 500
     ENABLE_CHAOS: bool = False
 
 
