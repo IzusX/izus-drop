@@ -7,7 +7,6 @@
   <script src="https://cdn.tailwindcss.com"></script>
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen antialiased">
-  <!-- Login View -->
   <div id="login-view" class="hidden min-h-screen flex items-center justify-center p-4">
     <div class="max-w-sm w-full bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
       <div class="flex items-center justify-between mb-5">
@@ -31,11 +30,10 @@
     </div>
   </div>
 
-  <!-- Dashboard View -->
   <div id="dashboard-view" class="hidden max-w-5xl mx-auto px-4 py-8">
     <div class="flex flex-wrap items-center justify-between gap-4 mb-8">
       <div>
-        <h1 class="text-2xl font-bold text-white">IzusDrop · Аудит облака</h1>
+        <h1 class="text-2xl font-bold text-white">IzusDrop · Аудит хранилища</h1>
         <p id="config-subtitle" class="text-xs text-slate-400 mt-1"></p>
       </div>
       <div class="flex items-center gap-2">
@@ -44,48 +42,45 @@
       </div>
     </div>
 
-    <!-- Audit Cards -->
     <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
       <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
         <div class="text-xs text-slate-400">Записей в PostgreSQL</div>
         <div id="card-db-count" class="text-xl font-bold text-white mt-1">—</div>
       </div>
       <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
-        <div class="text-xs text-slate-400">Реально объектов в S3</div>
+        <div class="text-xs text-slate-400">Файлов в хранилище</div>
         <div id="card-s3-count" class="text-xl font-bold text-white mt-1">—</div>
       </div>
       <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
-        <div class="text-xs text-slate-400">Занято в бакете S3</div>
+        <div class="text-xs text-slate-400">Занято на диске / S3</div>
         <div id="card-s3-bytes" class="text-xl font-bold text-white mt-1">—</div>
       </div>
       <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
-        <div class="text-xs text-slate-400">Потерянные объекты (Orphans)</div>
+        <div class="text-xs text-slate-400">Потерянные файлы (Orphans)</div>
         <div id="card-orphans" class="text-xl font-bold text-emerald-400 mt-1">—</div>
       </div>
     </div>
 
-    <!-- Actions -->
     <div class="flex flex-wrap items-center gap-3 mb-5">
       <button id="refresh-btn" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white transition-colors">
         Обновить аудит
       </button>
       <button id="cleanup-btn" class="px-4 py-2 rounded-lg bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/30 text-xs font-medium text-amber-300 transition-colors">
-        Очистить просроченные и Orphans в S3
+        Очистить просроченные и Orphans
       </button>
       <span id="action-msg" class="text-xs text-emerald-400"></span>
     </div>
 
-    <!-- Files Table -->
     <div class="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
       <div class="overflow-x-auto">
         <table class="w-full text-left border-collapse">
           <thead>
             <tr class="border-b border-slate-800 text-xs text-slate-400 bg-slate-950/50">
               <th class="py-3 px-4 font-medium">ID</th>
-              <th class="py-3 px-4 font-medium">Файл</th>
+              <th class="py-3 px-4 font-medium">Объект</th>
               <th class="py-3 px-4 font-medium">Размер</th>
               <th class="py-3 px-4 font-medium">Статус</th>
-              <th class="py-3 px-4 font-medium">Скачивания</th>
+              <th class="py-3 px-4 font-medium">Открытия</th>
               <th class="py-3 px-4 font-medium">Истекает</th>
               <th class="py-3 px-4 font-medium text-right">Действие</th>
             </tr>
@@ -136,11 +131,11 @@
       dashboardView.classList.remove('hidden');
 
       document.getElementById('config-subtitle').textContent =
-        `Бакет: ${data.config.bucket} · S3 Lifecycle: ${data.config.lifecycle_days} дн. · Гостевой лимит: ${data.config.max_guest_file_mb} МБ`;
+        `Бэкенд: ${data.config.storage_backend.toUpperCase()} (${data.config.bucket}) · Лимит: ${data.config.max_guest_file_mb} МБ · Chaos: ${data.config.chaos_enabled ? 'ON' : 'OFF'}`;
 
       const activeCount = data.files.filter(f => f.status === 'ready').length;
       document.getElementById('card-db-count').textContent = `${activeCount} акт. / ${data.files.length}`;
-      document.getElementById('card-s3-count').textContent = data.s3_audit.ok ? data.s3_audit.object_count : 'Ошибка S3';
+      document.getElementById('card-s3-count').textContent = data.s3_audit.ok ? data.s3_audit.object_count : 'Ошибка';
       document.getElementById('card-s3-bytes').textContent = formatBytes(data.s3_audit.total_bytes);
 
       const orphansEl = document.getElementById('card-orphans');
@@ -153,7 +148,7 @@
         const td = document.createElement('td');
         td.colSpan = 7;
         td.className = 'py-8 text-center text-slate-500';
-        td.textContent = 'Файлов пока нет';
+        td.textContent = 'Записей пока нет';
         tr.appendChild(td);
         tbody.appendChild(tr);
         return;
@@ -174,7 +169,8 @@
 
         const tdName = document.createElement('td');
         tdName.className = 'py-3 px-4 text-slate-200 max-w-xs truncate';
-        tdName.textContent = (f.is_protected ? '🔒 ' : '') + f.filename;
+        const kindTag = f.kind === 'note' ? '[Текст] ' : '';
+        tdName.textContent = kindTag + (f.is_protected ? '🔒 ' : '') + f.filename;
 
         const tdSize = document.createElement('td');
         tdSize.className = 'py-3 px-4 text-slate-400';
@@ -242,7 +238,7 @@
     document.getElementById('cleanup-btn').addEventListener('click', async () => {
       const res = await fetch('/api/admin/cleanup', { method: 'POST' });
       const data = await res.json();
-      actionMsg.textContent = `Очищено записей: ${data.cleaned_records}, удалено Orphans в S3: ${data.orphans_deleted}`;
+      actionMsg.textContent = `Очищено записей: ${data.cleaned_records}, удалено Orphans: ${data.orphans_deleted}`;
       loadOverview();
     });
 

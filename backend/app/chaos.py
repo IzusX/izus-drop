@@ -5,6 +5,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from app.database import get_db
 
+health_router = APIRouter(tags=["Health"])
 chaos_router = APIRouter(tags=["System Resilience & Chaos"])
 
 
@@ -27,7 +28,7 @@ def parse_oom_kill_count(events_text: str) -> int:
     return 0
 
 
-@chaos_router.get("/health")
+@health_router.get("/health")
 def system_healthcheck(db: Session = Depends(get_db)):
     try:
         db.execute(text("SELECT 1"))
@@ -63,16 +64,12 @@ def system_healthcheck(db: Session = Depends(get_db)):
 
 @chaos_router.post("/chaos/deadlock")
 async def trigger_worker_deadlock():
-    # Синхронный time.sleep блокирует Event Loop воркера намертво.
-    # Воркер перестаёт слать heartbeat мастеру, и через 10с Gunicorn убивает его SIGKILL.
     time.sleep(20)
     return {"status": "survived", "worker_pid": os.getpid()}
 
 
 @chaos_router.post("/chaos/oom")
 def trigger_memory_explosion(size_mb: int = 60):
-    # Выделяем буфер и записываем по 1 байту в каждую 4KB страницу памяти,
-    # чтобы обойти ленивое выделение (Demand Paging) и реально увеличить RSS.
     size_bytes = size_mb * 1024 * 1024
     buf = bytearray(size_bytes)
     for i in range(0, size_bytes, 4096):

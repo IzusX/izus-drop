@@ -30,12 +30,13 @@ services:
     init: true
     cpus: 1.0
     pids_limit: 64
-    mem_limit: 226m
-    memswap_limit: 226m
+    mem_limit: 400m
     oom_score_adj: 500
     logging: *default-logging
     env_file:
       - .env
+    volumes:
+      - ./data/uploads:/app/uploads
     depends_on:
       db:
         condition: service_healthy
